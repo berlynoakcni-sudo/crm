@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { fetchAllPages } from '@/lib/supabase/paged-query';
@@ -79,18 +79,24 @@ interface FunnelStep {
  * Width is relative to the largest step (typically Sent) so we
  * always render a full bar at the top and proportional tails.
  */
-function FunnelChart({ steps }: { steps: FunnelStep[] }) {
+function FunnelChart({
+  steps,
+  totalRecipients,
+}: {
+  steps: FunnelStep[];
+  totalRecipients: number;
+}) {
   const t = useTranslations('Broadcasts.detail');
-  const max = Math.max(...steps.map((s) => s.value), 1);
+  const max = Math.max(...steps.map((s) => s.value), totalRecipients, 1);
   return (
     <div className="rounded-xl border border-border bg-card p-4">
       <h3 className="mb-4 text-sm font-medium text-foreground">{t('funnel')}</h3>
       <div className="space-y-2">
         {steps.map((step) => {
           const pctOfMax = Math.max(5, Math.round((step.value / max) * 100));
-          const pctOfSent =
-            steps[0].value > 0
-              ? Math.round((step.value / steps[0].value) * 100)
+          const pctOfTotal =
+            totalRecipients > 0
+              ? Math.round((step.value / totalRecipients) * 100)
               : 0;
           return (
             <div key={step.label} className="flex items-center gap-3">
@@ -105,7 +111,7 @@ function FunnelChart({ steps }: { steps: FunnelStep[] }) {
                 <span className="absolute inset-0 flex items-center px-3 text-xs font-medium text-foreground">
                   {step.value.toLocaleString()}
                   <span className="ml-2 text-muted-foreground/80">
-                    ({pctOfSent}%)
+                    ({pctOfTotal}%)
                   </span>
                 </span>
               </div>
@@ -169,7 +175,18 @@ export default function BroadcastDetailPage() {
     'pending' | 'failed' | null
   >(null);
 
+  const inFlightRef = useRef(false);
+  const needsRefetchRef = useRef(false);
+  const currentBroadcastIdRef = useRef(broadcastId);
+  currentBroadcastIdRef.current = broadcastId;
+
   const fetchData = useCallback(async () => {
+    if (inFlightRef.current) {
+      needsRefetchRef.current = true;
+      return;
+    }
+    inFlightRef.current = true;
+    needsRefetchRef.current = false;
     try {
       const supabase = createClient();
 
@@ -180,6 +197,7 @@ export default function BroadcastDetailPage() {
         .single();
 
       if (bcError) throw bcError;
+      if (currentBroadcastIdRef.current !== broadcastId) return;
       setBroadcast(bc);
       setDeliveryInFlight(await isBroadcastDeliveryInFlight(supabase, broadcastId));
 
@@ -192,16 +210,32 @@ export default function BroadcastDetailPage() {
           .order('id')
           .range(from, to),
       );
+      if (currentBroadcastIdRef.current !== broadcastId) return;
       setRecipients(recs);
+      setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('notFound'));
+      if (currentBroadcastIdRef.current === broadcastId) {
+        console.error('Failed to fetch broadcast data:', err);
+        setError(err instanceof Error ? err.message : t('notFound'));
+      }
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
+      if (currentBroadcastIdRef.current === broadcastId) {
+        setLoading(false);
+      }
+      if (needsRefetchRef.current && currentBroadcastIdRef.current === broadcastId) {
+        needsRefetchRef.current = false;
+        void fetchData();
+      }
     }
   }, [broadcastId, t]);
 
   useEffect(() => {
-    fetchData();
+    setLoading(true);
+    setError(null);
+    needsRefetchRef.current = false;
+    inFlightRef.current = false;
+    void fetchData();
 
     // Live polling: refresh every 4 seconds so sent, delivered, read, and replied counts update continuously
     const interval = setInterval(() => {
@@ -251,6 +285,37 @@ export default function BroadcastDetailPage() {
         : recipients.filter((r) => r.status === statusFilter),
     [recipients, statusFilter],
   );
+
+  // Derive counts dynamically from loaded recipients with ladder logic to guarantee
+  // that stats, delivered receipts, and reads are immediately reflected on the dashboard.
+  const totalRecipients = broadcast?.total_recipients ?? 0;
+  const total = Math.max(totalRecipients, recipients.length);
+  const sentCount = broadcast?.sent_count ?? 0;
+  const deliveredCount = broadcast?.delivered_count ?? 0;
+  const readCount = broadcast?.read_count ?? 0;
+  const repliedCount = broadcast?.replied_count ?? 0;
+  const failedCount = broadcast?.failed_count ?? 0;
+
+  const sentRecs = recipients.filter((r) =>
+    ['sent', 'delivered', 'read', 'replied'].includes(r.status) || Boolean(r.sent_at)
+  ).length;
+  const deliveredRecs = recipients.filter((r) =>
+    ['delivered', 'read', 'replied'].includes(r.status) || Boolean(r.delivered_at)
+  ).length;
+  const readRecs = recipients.filter((r) =>
+    ['read', 'replied'].includes(r.status) || Boolean(r.read_at)
+  ).length;
+  const repliedRecs = recipients.filter((r) => r.status === 'replied').length;
+  const failedRecs = recipients.filter((r) => r.status === 'failed').length;
+
+  const counts = {
+    total,
+    sent: Math.max(sentCount, sentRecs),
+    delivered: Math.max(deliveredCount, deliveredRecs),
+    read: Math.max(readCount, readRecs),
+    replied: Math.max(repliedCount, repliedRecs),
+    failed: Math.max(failedCount, failedRecs),
+  };
 
   function handleExport() {
     if (!broadcast) return;
@@ -307,9 +372,9 @@ export default function BroadcastDetailPage() {
       toast.success(
         payload.remaining > 0
           ? t('toastResumeStartedCapped', {
-              count: payload.resuming,
-              remaining: payload.remaining,
-            })
+            count: payload.resuming,
+            remaining: payload.remaining,
+          })
           : t('toastResumeStarted', { count: payload.resuming }),
       );
       // Delivery runs server-side after the 202, so the counts here are
@@ -375,10 +440,10 @@ export default function BroadcastDetailPage() {
   const isStalled = broadcast.status === 'sending' && pendingCount > 0;
 
   const funnelSteps: FunnelStep[] = [
-    { label: t('stats.sent'), value: broadcast.sent_count, color: 'bg-primary' },
-    { label: t('stats.delivered'), value: broadcast.delivered_count, color: 'bg-teal-500' },
-    { label: t('stats.read'), value: broadcast.read_count, color: 'bg-blue-500' },
-    { label: t('stats.replied'), value: broadcast.replied_count, color: 'bg-indigo-500' },
+    { label: t('stats.sent'), value: counts.sent, color: 'bg-primary' },
+    { label: t('stats.delivered'), value: counts.delivered, color: 'bg-teal-500' },
+    { label: t('stats.read'), value: counts.read, color: 'bg-blue-500' },
+    { label: t('stats.replied'), value: counts.replied, color: 'bg-indigo-500' },
   ];
 
   return (
@@ -531,49 +596,49 @@ export default function BroadcastDetailPage() {
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <StatCard
           label={t('stats.totalRecipients')}
-          value={broadcast.total_recipients}
-          total={broadcast.total_recipients}
+          value={counts.total}
+          total={counts.total}
           icon={<Users className="h-4 w-4" />}
           color="bg-muted text-muted-foreground"
         />
         <StatCard
           label={t('stats.sent')}
-          value={broadcast.sent_count}
-          total={broadcast.total_recipients}
+          value={counts.sent}
+          total={counts.total}
           icon={<Send className="h-4 w-4" />}
           color="bg-primary/10 text-primary"
         />
         <StatCard
           label={t('stats.delivered')}
-          value={broadcast.delivered_count}
-          total={broadcast.total_recipients}
+          value={counts.delivered}
+          total={counts.total}
           icon={<CheckCheck className="h-4 w-4" />}
           color="bg-teal-500/10 text-teal-400"
         />
         <StatCard
           label={t('stats.read')}
-          value={broadcast.read_count}
-          total={broadcast.total_recipients}
+          value={counts.read}
+          total={counts.total}
           icon={<Eye className="h-4 w-4" />}
           color="bg-blue-500/10 text-blue-400"
         />
         <StatCard
           label={t('stats.replied')}
-          value={broadcast.replied_count}
-          total={broadcast.total_recipients}
+          value={counts.replied}
+          total={counts.total}
           icon={<MessageCircle className="h-4 w-4" />}
           color="bg-indigo-500/10 text-indigo-400"
         />
         <StatCard
           label={t('stats.failed')}
-          value={broadcast.failed_count}
-          total={broadcast.total_recipients}
+          value={counts.failed}
+          total={counts.total}
           icon={<AlertCircle className="h-4 w-4" />}
           color="bg-red-500/10 text-red-400"
         />
       </div>
 
-      <FunnelChart steps={funnelSteps} />
+      <FunnelChart steps={funnelSteps} totalRecipients={counts.total} />
 
       {/* Recipients Table */}
       <div className="rounded-xl border border-border bg-card">

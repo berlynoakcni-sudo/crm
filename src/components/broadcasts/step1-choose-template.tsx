@@ -91,6 +91,7 @@ export function Step1ChooseTemplate({ selectedTemplate, onSelect, onNext, onBack
             return (
               <button
                 key={template.id}
+                type="button"
                 onClick={() => onSelect(template)}
                 className={`flex flex-col justify-between gap-3 rounded-xl border p-4 text-left transition-all min-w-0 w-full overflow-hidden h-full ${
                   isSelected
@@ -98,27 +99,39 @@ export function Step1ChooseTemplate({ selectedTemplate, onSelect, onNext, onBack
                     : 'border-border bg-card/50 hover:border-border hover:bg-card shadow-xs'
                 }`}
               >
-                <div className="space-y-2 w-full min-w-0">
-                  <div className="flex items-start justify-between gap-2 w-full min-w-0">
-                    <h3
-                      className="text-sm font-semibold text-foreground line-clamp-2 break-all min-w-0 flex-1 leading-snug"
-                      title={template.name}
-                    >
-                      {template.name}
-                    </h3>
+                <div className="space-y-2.5 w-full min-w-0">
+                  {/* Top row: Category Badge & Language tag - cleanly separated from template name */}
+                  <div className="flex items-center justify-between gap-2 w-full min-w-0">
                     <span
                       className={`shrink-0 inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-medium leading-tight ${catColor}`}
                     >
                       {template.category}
                     </span>
+                    <span className="font-mono text-[10px] text-muted-foreground uppercase shrink-0">
+                      {template.language ?? 'en_US'}
+                    </span>
                   </div>
+
+                  {/* Template Name: Full card width, word-wrapping, never collides with badge */}
+                  <h3
+                    className="text-sm font-semibold text-foreground line-clamp-2 break-all min-w-0 leading-snug"
+                    title={template.name}
+                  >
+                    {template.name}
+                  </h3>
+
+                  {/* Body preview */}
                   <p className="line-clamp-3 text-xs text-muted-foreground break-words leading-relaxed">
                     {template.body_text}
                   </p>
                 </div>
-                <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground pt-2 border-t border-border/40 w-full mt-auto">
-                  <span className="font-mono uppercase">{template.language ?? 'en_US'}</span>
-                </div>
+
+                {/* Footer row: Header media type badge (if present) */}
+                {template.header_type && template.header_type !== 'text' && (
+                  <div className="flex items-center gap-1.5 text-[10px] text-muted-foreground pt-2 border-t border-border/40 w-full mt-auto">
+                    <span className="capitalize">{template.header_type} header</span>
+                  </div>
+                )}
               </button>
             );
           })}

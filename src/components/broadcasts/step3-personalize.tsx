@@ -453,9 +453,9 @@ export function Step3Personalize({
                     ) : mapping.type === 'field' ? (
                       <Select
                         key={`select-field-${key}`}
-                        value={mapping.value || ''}
+                        value={mapping.value ? mapping.value : null}
                         onValueChange={(val) =>
-                          updateVariable(key, { value: val || '' })
+                          updateVariable(key, { value: (val as string) || '' })
                         }
                       >
                         <SelectTrigger className="w-full border-border bg-muted text-foreground">
@@ -489,9 +489,9 @@ export function Step3Personalize({
                     ) : (
                       <Select
                         key={`select-custom-${key}`}
-                        value={mapping.value || ''}
+                        value={mapping.value ? mapping.value : null}
                         onValueChange={(val) =>
-                          updateVariable(key, { value: val || '' })
+                          updateVariable(key, { value: (val as string) || '' })
                         }
                       >
                         <SelectTrigger className="w-full border-border bg-muted text-foreground">

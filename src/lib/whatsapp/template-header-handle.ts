@@ -47,40 +47,63 @@ export async function ensureMediaHeaderHandle(
   // link-local / reserved address. Same guard as the two other
   // outbound-fetch call sites (see lib/webhooks/ssrf.ts).
   // Allow our own Supabase storage host explicitly.
-  const supabaseHost = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const rawSupabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL
+  const supabaseHost = rawSupabaseUrl
     ? (() => {
         try {
-          return new URL(process.env.NEXT_PUBLIC_SUPABASE_URL).hostname
+          return new URL(rawSupabaseUrl).hostname
         } catch {
           return undefined
         }
       })()
     : undefined
 
-  const deliverable = supabaseHost
-    ? await isDeliverableUrl(payload.header_media_url, { allowPrivateHosts: [supabaseHost] })
-    : await isDeliverableUrl(payload.header_media_url)
-
-  if (!deliverable) {
-    throw new Error(unreachableMessage())
-  }
-
   // Fetch the sample bytes (works for our uploaded chat-media URL and for
-  // a manually-pasted public link).
-  let res: Response
-  try {
-    res = await fetch(payload.header_media_url, {
-      // Do NOT follow redirects — a public URL could 3xx-bounce to an
-      // internal address, defeating the guard above. Bound the request so
-      // a hung host can't tie up the template-submit handler.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(10_000),
-    })
-  } catch {
-    throw new Error(unreachableMessage())
+  // a manually-pasted public link). Safely follow redirects up to 3 hops,
+  // validating every hop against the SSRF guard before requesting it.
+  const MAX_REDIRECTS = 3
+  let currentUrl = payload.header_media_url
+  let res: Response | null = null
+
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const deliverable = supabaseHost
+      ? await isDeliverableUrl(currentUrl, { allowPrivateHosts: [supabaseHost] })
+      : await isDeliverableUrl(currentUrl)
+
+    if (!deliverable) {
+      throw new Error(unreachableMessage())
+    }
+
+    try {
+      res = await fetch(currentUrl, {
+        // Individual requests use redirect: 'manual' so each redirect
+        // hop can be checked for SSRF before following.
+        redirect: 'manual',
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+          Accept: 'image/*,video/*,application/pdf,*/*',
+        },
+        signal: AbortSignal.timeout(15_000),
+      })
+    } catch {
+      throw new Error(unreachableMessage())
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location')
+      if (!location || hop === MAX_REDIRECTS) {
+        throw new Error(t('headerUrlStatus', { kind, status: res.status }))
+      }
+      currentUrl = new URL(location, currentUrl).href
+      continue
+    }
+
+    break
   }
-  if (!res.ok) {
-    throw new Error(t('headerUrlStatus', { kind, status: res.status }))
+
+  if (!res || !res.ok) {
+    throw new Error(t('headerUrlStatus', { kind, status: res ? res.status : 500 }))
   }
 
   const contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()

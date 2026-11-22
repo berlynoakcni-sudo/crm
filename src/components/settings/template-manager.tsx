@@ -279,6 +279,18 @@ export function TemplateManager() {
     // AUTHENTICATION is blocked by the persistent banner + disabled
     // submit button; this is a defensive second line of defense.
     if (form.category === 'Authentication') return;
+
+    if (
+      form.header_format !== 'none' &&
+      form.header_format !== 'text' &&
+      !form.header_media_url.trim()
+    ) {
+      toast.error(
+        `Please upload a file or enter a publicly reachable media URL for the ${form.header_format} header.`
+      );
+      return;
+    }
+
     try {
       setSubmitting(true);
       const isEdit = editingId !== null;

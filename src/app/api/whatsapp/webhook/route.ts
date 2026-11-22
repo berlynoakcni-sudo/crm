@@ -289,25 +289,35 @@ export async function POST(request: Request) {
 }
 
 async function resolveAccountForPhoneNumber(
-  phoneNumberId: string | undefined
+  phoneNumberId: string | undefined,
+  fallbackWabaId?: string | undefined,
 ): Promise<string | null> {
-  if (!phoneNumberId) return null
-  const { data, error } = await supabaseAdmin()
-    .from('whatsapp_config')
-    .select('account_id')
-    .eq('phone_number_id', phoneNumberId)
+  const db = supabaseAdmin()
+  if (phoneNumberId) {
+    const { data, error } = await db
+      .from('whatsapp_config')
+      .select('account_id')
+      .eq('phone_number_id', phoneNumberId)
 
-  if (error) {
-    console.error('Error resolving account for status update:', phoneNumberId, error)
-    return null
+    if (error) {
+      console.error('Error resolving account for status update:', phoneNumberId, error)
+    } else if (data && data.length === 1) {
+      return data[0].account_id
+    }
   }
-  if (!data || data.length !== 1) {
-    console.error(
-      `Status update for phone_number_id ${phoneNumberId} matched ${data?.length ?? 0} configs; message statuses skipped`
-    )
-    return null
+
+  if (fallbackWabaId) {
+    const { data: wabaData, error: wabaErr } = await db
+      .from('whatsapp_config')
+      .select('account_id')
+      .eq('waba_id', fallbackWabaId)
+
+    if (!wabaErr && wabaData && wabaData.length === 1) {
+      return wabaData[0].account_id
+    }
   }
-  return data[0].account_id
+
+  return null
 }
 
 function metaTimestampToIso(timestamp: string): string | null {
@@ -345,7 +355,8 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
       // Handle status updates
       if (value.statuses) {
         const statusAccountId = await resolveAccountForPhoneNumber(
-          value.metadata?.phone_number_id
+          value.metadata?.phone_number_id,
+          entry.id,
         )
         for (const status of value.statuses) {
           try {

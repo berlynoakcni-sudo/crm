@@ -46,19 +46,30 @@ export async function applyBroadcastRecipientStatus(
     .update(update)
     .eq('whatsapp_message_id', event.whatsappMessageId)
     .in('status', predecessors)
-    .select('id');
+    .select('id, broadcast_id');
 
   if (error) {
+    
     console.error('Error updating broadcast recipient status:', error);
     return 'error';
   }
-  return data && data.length > 0 ? 'updated' : 'skipped';
+
+  if (data && data.length > 0) {
+    const bid = (data[0] as { broadcast_id?: string }).broadcast_id;
+    if (bid && typeof (db as any).rpc === 'function') {
+      void (db as any).rpc('recompute_broadcast_counts', { bid }).catch(() => {});
+    }
+    return 'updated';
+  }
+
+  return 'skipped';
 }
 
 interface LatestBroadcastRecipient {
   id: string;
   status: string;
   sent_at: string | null;
+  broadcast_id?: string;
 }
 
 export function isReplyAttributable(
@@ -81,7 +92,7 @@ export async function flagBroadcastReply(
 ): Promise<RecipientStatusOutcome> {
   const { data: rows, error } = await db
     .from('broadcast_recipients')
-    .select('id, status, sent_at, broadcasts!inner(account_id)')
+    .select('id, status, sent_at, broadcast_id, broadcasts!inner(account_id)')
     .eq('contact_id', contactId)
     .eq('broadcasts.account_id', accountId)
     .order('created_at', { ascending: false })
@@ -99,11 +110,20 @@ export async function flagBroadcastReply(
     .update({ status: 'replied', replied_at: now.toISOString() })
     .eq('id', latest.id)
     .in('status', allowedPredecessors('replied'))
-    .select('id');
+    .select('id, broadcast_id');
 
   if (updateError) {
     console.error('Error marking broadcast recipient replied:', updateError);
     return 'error';
   }
-  return updated && updated.length > 0 ? 'updated' : 'skipped';
+
+  if (updated && updated.length > 0) {
+    const bid = (updated[0] as { broadcast_id?: string }).broadcast_id || latest.broadcast_id;
+    if (bid && typeof (db as any).rpc === 'function') {
+      void (db as any).rpc('recompute_broadcast_counts', { bid }).catch(() => {});
+    }
+    return 'updated';
+  }
+
+  return 'skipped';
 }
